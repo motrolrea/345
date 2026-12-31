@@ -22,10 +22,11 @@ jobs:
 
       - name: Verify binary
         run: |
-          file build/RizlineMod.framework/RizlineMod
+          file build/RizlineMod.framework/RizlineMod build/RizlineMod.dylib
           otool -L build/RizlineMod.framework/RizlineMod
+          otool -L build/RizlineMod.dylib
 
       - uses: actions/upload-artifact@v4
         with:
-          name: RizlineMod.framework
-          path: build/RizlineMod.framework
+          name: RizlineMod
+          path: build/
