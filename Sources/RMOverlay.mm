@@ -185,7 +185,7 @@ static UIBezierPath *RMSlant(CGRect r, CGFloat ratio) {
 // ---------------------------------------------------------------------------
 // 悬浮球
 // ---------------------------------------------------------------------------
-static void rm_open_panel(void);
+static void rm_open_panel(NSInteger tab = 0);
 
 @interface RMBallView : UIView
 @end
@@ -321,6 +321,7 @@ static UIWindowScene *rm_active_scene(void) {
 // 设置页
 // ---------------------------------------------------------------------------
 @interface RMSettingsController ()
+@property(nonatomic) NSInteger initialTab;
 @end
 
 @implementation RMSettingsController {
@@ -391,6 +392,7 @@ static UIWindowScene *rm_active_scene(void) {
         strongSelf->_tab = index;
         [strongSelf rebuild];
     };
+    _tabBar.selectedIndex = _tab = self.initialTab;
     [_card addSubview:_tabBar];
 
     _scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 112, 300, 300)];
@@ -484,7 +486,7 @@ static UIWindowScene *rm_active_scene(void) {
 // ------------------------------ 界面 ------------------------------
 - (void)buildInterface {
     [self section:@"悬浮球"];
-    [self toggleRow:@"显示悬浮球" detail:@"关闭后隐藏，可在屏幕右缘小圆点重新呼出"
+    [self toggleRow:@"显示悬浮球" detail:@"隐藏前请确认能从 MOD 栏左滑进入第二页，点击最右侧按钮打开设置"
                 tag:RMRowBallShow on:RMBallVisible];
     [self toggleRow:@"游玩时自动隐藏" detail:@"进入打歌界面自动收起，避免误触"
                 tag:RMRowAutoHide on:RMAutoHideInGame];
@@ -803,7 +805,7 @@ static UIWindowScene *rm_active_scene(void) {
 // ---------------------------------------------------------------------------
 // 入口
 // ---------------------------------------------------------------------------
-static void rm_open_panel(void) {
+static void rm_open_panel(NSInteger tab) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gPanelWindow) return;
         UIWindowScene *scene = rm_active_scene();
@@ -814,6 +816,7 @@ static void rm_open_panel(void) {
         gPanelWindow.windowLevel = UIWindowLevelAlert + 2;
         gPanelWindow.backgroundColor = [UIColor colorWithWhite:0 alpha:0.55];
         RMSettingsController *vc = [RMSettingsController new];
+        vc.initialTab = tab;
         vc.onDismiss = ^{
             gPanelWindow.hidden = YES;
             gPanelWindow = nil;
@@ -823,6 +826,125 @@ static void rm_open_panel(void) {
         gPanelWindow.hidden = NO;
         [UIViewController attemptRotationToDeviceOrientation];
     });
+}
+
+// 第一页仅观察宿主窗口的横向手势，不替换 Unity 的按钮或长按事件。
+@interface RMPage : UIViewController <UIGestureRecognizerDelegate>
+@property(nonatomic,strong) UISwipeGestureRecognizer *swipe;
+@property(nonatomic,strong) UILabel *hint;
+@property(nonatomic,strong) NSMutableArray<UIButton *> *items;
+@end
+static UIWindow *rmPageWindow;
+static RMPage *rmPage;
+static CGRect rmPageFrame(UIWindowScene *s) {
+    CGSize size=s.coordinateSpace.bounds.size;
+    CGFloat width=MIN(size.width*0.8,size.height*0.39), height=width*0.142;
+    return CGRectMake((size.width-width)/2,size.height*0.225-height/2,width,height);
+}
+static UIImage *rmIcon(NSInteger n) {
+    UIGraphicsImageRenderer *r=[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(32,32)];
+    return [r imageWithActions:^(UIGraphicsImageRendererContext *ctx){
+        CGContextRef c=ctx.CGContext;
+        CGContextSetStrokeColorWithColor(c,UIColor.whiteColor.CGColor);
+        CGContextSetLineWidth(c,1.9); CGContextSetLineCap(c,kCGLineCapRound); CGContextSetLineJoin(c,kCGLineJoinRound);
+        auto line=[&](CGFloat x,CGFloat y,CGFloat a,CGFloat b){CGContextMoveToPoint(c,x,y);CGContextAddLineToPoint(c,a,b);};
+        if(n==0){
+            CGContextAddArc(c,16,16,12,0.45,5.93,0);line(27,6,27,12);line(27,12,21,11);
+            line(13,10,22,16);CGContextAddLineToPoint(c,13,22);CGContextClosePath(c);
+        }else if(n==1){
+            CGContextAddArc(c,16,10,6,M_PI,2*M_PI,0);CGContextMoveToPoint(c,16,13);
+            CGContextAddCurveToPoint(c,6,3,0,16,9,22);CGContextAddLineToPoint(c,16,28);CGContextAddLineToPoint(c,23,22);
+            CGContextAddCurveToPoint(c,32,16,26,3,16,13);line(16,17,16,21);
+        }else if(n==2){
+            line(16,4,16,21);line(9,14,16,21);CGContextAddLineToPoint(c,23,14);
+            line(4,20,4,27);CGContextAddLineToPoint(c,28,27);CGContextAddLineToPoint(c,28,20);
+        }else if(n==3){
+            for(int x=4;x<=28;x+=24)for(int y=4;y<=28;y+=24){line(x,y,x+(x==4?6:-6),y);line(x,y,x,y+(y==4?6:-6));}
+            CGContextAddEllipseInRect(c,CGRectMake(10,17,8,6));line(18,20,18,9);CGContextAddLineToPoint(c,23,11);
+        }else{
+            for(int j=0;j<3;j++){int x=9+(j*11)%16,y=7+j*9;line(3,y,x-3,y);line(x+3,y,29,y);CGContextAddEllipseInRect(c,CGRectMake(x-3,y-3,6,6));}
+        }
+        CGContextStrokePath(c);
+    }];
+}
+@implementation RMPage
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    return g!=self.swipe || CGRectContainsPoint(CGRectInset(rmPageWindow.frame,0,-8),[g locationInView:g.view]);
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)other {return YES;}
+- (void)viewDidLoad {
+    [super viewDidLoad];self.view.backgroundColor=UIColor.whiteColor;self.view.clipsToBounds=YES;
+    self.items=[NSMutableArray array];
+    NSArray *names=@[@"自动游玩",@"锁血",@"资源管理",@"专注模式",@"Mod 设置"];
+    for(int i=0;i<5;i++){
+        UIButton *b=[UIButton buttonWithType:UIButtonTypeCustom];b.tag=i;b.accessibilityLabel=names[i];
+        [b setImage:rmIcon(i) forState:UIControlStateNormal];b.imageView.contentMode=UIViewContentModeScaleAspectFit;
+        [b addTarget:self action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
+        [b addGestureRecognizer:[[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(hold:)]];
+        [self.view addSubview:b];[self.items addObject:b];
+    }
+    self.hint=[UILabel new];self.hint.font=[UIFont systemFontOfSize:13];self.hint.textColor=UIColor.darkGrayColor;self.hint.adjustsFontSizeToFitWidth=YES;
+    [self.view addSubview:self.hint];
+    UISwipeGestureRecognizer *right=[[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(back:)];
+    right.direction=UISwipeGestureRecognizerDirectionRight;[self.view addGestureRecognizer:right];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];CGFloat w=self.view.bounds.size.width,h=self.view.bounds.size.height,d=h*0.81;
+    self.view.layer.cornerRadius=h/2;
+    for(UIButton *b in self.items){
+        b.frame=CGRectMake((b.tag+0.5)*w/5-d/2,(h-d)/2,d,d);b.layer.cornerRadius=d/2;
+        CGFloat p=d*0.15;b.imageEdgeInsets=UIEdgeInsetsMake(p,p,p,p);
+    }
+    self.hint.frame=CGRectMake(w/5,0,w*0.75,h);
+}
+- (void)refresh {
+    for(UIButton *b in self.items){
+        BOOL on=(b.tag==0&&RMAutoPlay)||(b.tag==1&&RMLockHP)||(b.tag==3&&[NSUserDefaults.standardUserDefaults boolForKey:@"rm.focus"]);
+        b.backgroundColor=on?[UIColor colorWithRed:0.12 green:0.77 blue:0.89 alpha:1]:[UIColor colorWithWhite:0.78 alpha:1];
+    }
+}
+- (void)hold:(UILongPressGestureRecognizer *)g {
+    if(g.state==UIGestureRecognizerStateBegan){
+        for(UIButton *b in self.items)b.hidden=b!=g.view;
+        self.hint.text=@[@"自动游玩 · 自动完成谱面",@"锁血 · 保持生命值",@"资源管理 · 打开资源页",@"专注模式 · 隐藏上方计量与连击",@"Mod 设置 · 打开完整设置"][g.view.tag];
+        [UIView animateWithDuration:0.15 animations:^{g.view.center=self.items.firstObject.center;}];
+    }else if(g.state!=UIGestureRecognizerStateChanged){
+        self.hint.text=nil;for(UIButton *b in self.items)b.hidden=NO;[self.view setNeedsLayout];
+    }
+}
+- (void)tap:(UIButton *)b {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    switch(b.tag){
+        case 0: RMAutoPlay=!RMAutoPlay;[d setBool:RMAutoPlay forKey:@"rm.auto"];break;
+        case 1: RMLockHP=!RMLockHP;[d setBool:RMLockHP forKey:@"rm.hp"];break;
+        case 3: [d setBool:![d boolForKey:@"rm.focus"] forKey:@"rm.focus"];break;
+        default:rm_open_panel(b.tag==2?1:0);return;
+    }
+    [self refresh];
+}
+- (void)show:(id)sender {
+    [self refresh];rmPageWindow.hidden=NO;
+    CATransition *a=[CATransition animation];a.type=kCATransitionPush;a.subtype=kCATransitionFromRight;a.duration=0.18;[self.view.layer addAnimation:a forKey:@"page"];
+}
+- (void)back:(id)sender {rmPageWindow.hidden=YES;}
+@end
+void RMModsVisible(bool expanded) {
+    if(!expanded){
+        if(rmPage){[rmPage.swipe.view removeGestureRecognizer:rmPage.swipe];rmPageWindow.hidden=YES;rmPageWindow=nil;rmPage=nil;}
+        return;
+    }
+    UIWindowScene *s=rm_active_scene();if(!s)return;
+    if(!rmPage){
+        UIWindow *host=nil;
+        for(UIWindow *w in s.windows)if(!w.hidden&&w.windowLevel==UIWindowLevelNormal&&w.rootViewController){host=w;if(w.isKeyWindow)break;}
+        if(!host)return;
+        rmPage=[RMPage new];rmPageWindow=[[UIWindow alloc] initWithWindowScene:s];rmPageWindow.windowLevel=UIWindowLevelAlert;
+        rmPageWindow.backgroundColor=UIColor.clearColor;rmPageWindow.frame=rmPageFrame(s);rmPageWindow.rootViewController=rmPage;[rmPage loadViewIfNeeded];
+        rmPage.swipe=[[UISwipeGestureRecognizer alloc] initWithTarget:rmPage action:@selector(show:)];rmPage.swipe.direction=UISwipeGestureRecognizerDirectionLeft;
+        rmPage.swipe.delegate=rmPage;rmPage.swipe.cancelsTouchesInView=NO;[host addGestureRecognizer:rmPage.swipe];
+    }
+    if(!CGRectEqualToRect(rmPageWindow.frame,rmPageFrame(s)))rmPageWindow.frame=rmPageFrame(s);
+    if(!rmPageWindow.hidden)[rmPage refresh];
 }
 
 static int gBallMode = -1;   // -1 未渲染, 0 隐藏, 1 悬浮球, 2 边缘小点

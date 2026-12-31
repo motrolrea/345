@@ -45,6 +45,7 @@ void RMStartRuntimeFeatures(void);
 
 void RMShowOverlay(void);
 void RMUpdateBall(void);
+void RMModsVisible(bool expanded);
 
 // 拦截成绩上传（返回本地假 200）
 void RMInstallUploadBlocker(void);

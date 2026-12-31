@@ -775,6 +775,60 @@ static void rm_hashset_add(void *set, Il2CppString *value) {
 // ---------------------------------------------------------------------------
 // 玩法开关
 // ---------------------------------------------------------------------------
+// 2.8.0 中移动过的字段只按名称和类型访问，找不到时不写入。
+static FieldInfo *rm_field(void *obj, const char *name, int type) {
+    static auto fieldType = (Il2CppType *(*)(FieldInfo *))dlsym(RTLD_DEFAULT, "il2cpp_field_get_type");
+    static auto kind = (int (*)(Il2CppType *))dlsym(RTLD_DEFAULT, "il2cpp_type_get_type");
+    if (!obj || !fieldType || !kind) return nullptr;
+    FieldInfo *f = il2cpp_class_get_field_from_name(il2cpp_object_get_class((Il2CppObject *)obj), name);
+    return f && kind(fieldType(f)) == type ? f : nullptr;
+}
+static void *rm_ui_ref(void *obj, const char *name) {
+    static auto read = (void (*)(void *, FieldInfo *, void *))dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
+    void *result = nullptr;
+    FieldInfo *f = rm_field(obj, name, 0x12);
+    if (read && f) read(obj, f, &result);
+    return result;
+}
+static void rm_write_scalar(void *obj, const char *name, int type, void *v) {
+    static auto writeField = (void (*)(void *, FieldInfo *, void *))dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
+    FieldInfo *f = rm_field(obj, name, type);
+    if (writeField && f) writeField(obj, f, v);
+}
+static void rm_weekly_life(void) {
+    float life = 1, damage = 0;
+    rm_write_scalar(gWeeklyObj, "_life", 0x0c, &life);
+    rm_write_scalar(gWeeklyObj, "_damage", 0x0c, &damage);
+}
+
+static void rm_update_hud(void) {
+    static void *owner;
+    static float saved[3];
+    static bool changed[3];
+    void *ctl = gNormalObj;
+    if (owner != ctl) { owner = ctl; memset(changed, 0, sizeof(changed)); }
+    bool hide = RMInLevel && [NSUserDefaults.standardUserDefaults boolForKey:@"rm.focus"];
+    if (!ctl || (!hide && !changed[0] && !changed[1] && !changed[2])) return;
+    void *bar = rm_ui_ref(ctl, "lifeBarFill");
+    void *targets[] = {rm_ui_ref(ctl,"scoreDisplayLeftGroup"), rm_ui_ref(ctl,"scoreDisplayRightGroup"), rm_call_obj0(bar,"get_canvasRenderer")};
+    for (int i=0; i<3; ++i) {
+        void *t = targets[i];
+        if (!t || (!hide && !changed[i])) continue;
+        auto k = il2cpp_object_get_class((Il2CppObject *)t);
+        auto set = il2cpp_class_get_method_from_name(k, i==2 ? "SetAlpha" : "set_alpha", 1);
+        if (!set) continue;
+        if (!changed[i]) {
+            auto value = rm_call_obj0(t, i==2 ? "GetAlpha" : "get_alpha");
+            if (!value) continue;
+            memcpy(&saved[i], (char *)value+kOff_Boxed_Value, sizeof(float));
+        }
+        float alpha = hide ? 0 : saved[i];
+        void *args[] = {&alpha}; Il2CppException *exc = nullptr;
+        il2cpp_runtime_invoke(set,t,args,&exc);
+        if (!exc) changed[i] = hide;
+    }
+}
+
 static void rm_apply_mods(void) {
     bool autoJudge = RMAutoPlay || RMAutoDemo;
     // 官方 Mod 静态状态：
@@ -833,7 +887,7 @@ static void rm_apply_mods(void) {
 
     if (gNormalObj) {
         rm_obj_set_bool(gNormalObj, kOff_Normal_NoBad, RMNoBad);
-        rm_obj_set_bool(gNormalObj, kOff_Normal_AutoPlayField, autoJudge);
+        rm_write_scalar(gNormalObj, "_autoPlay", 0x02, &autoJudge);
         if (RMLockHP) rm_obj_set_float(gNormalObj, kOff_Normal_Life, 1.0f);
     }
     if (gChallengeObj) {
@@ -843,9 +897,7 @@ static void rm_apply_mods(void) {
             rm_obj_set_float(gChallengeObj, kOff_Challenge_Life, 1.0f);
         }
     }
-    if (gWeeklyObj && RMLockHP) {
-        rm_obj_set_float(gWeeklyObj, kOff_Weekly_Life, 1.0f);
-    }
+
 }
 
 // 锁血需要每帧压住，避免判定那一下把血量扣下去
@@ -859,8 +911,7 @@ static void rm_pin_life_fast(void) {
         rm_obj_set_float(gChallengeObj, kOff_Challenge_Life, 1.0f);
     }
     if (gWeeklyObj) {
-        rm_obj_set_float(gWeeklyObj, kOff_Weekly_Damage, 0.0f);
-        rm_obj_set_float(gWeeklyObj, kOff_Weekly_Life, 1.0f);
+        rm_weekly_life();
     }
 }
 
@@ -1461,9 +1512,13 @@ static void rm_runtime_tick(void) {
     if (now - gLastApply > 0.5) {
         gLastApply = now;
         rm_apply_mods();
-        rm_watch_play_gate();
-        if (!RMInLevel) {
-                }
+    }
+    static double lastUI = 0;
+    if (now - lastUI > 0.08) {
+        lastUI = now;
+        bool expanded = !RMInLevel && gModsObj && rm_boxed_bool(rm_call_obj0(gModsObj, "get_isActiveAndEnabled")) && rm_boxed_bool(rm_call_obj0(gModsObj, "get_IsExpanded"));
+        RMModsVisible(expanded);
+        rm_update_hud();
     }
 
     static CFTimeInterval lastBeat = 0;
